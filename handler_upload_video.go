@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"mime"
 	"net/http"
 	"os"
+	"os/exec"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
@@ -85,9 +88,23 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 		log.Fatal(err)
 	}
 
+	aspect, err := getVideoAspectRatio(newFile.Name())
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	key := make([]byte, 32)
 	rand.Read(key)
-	fileName := base64.RawURLEncoding.EncodeToString(key) + ".mp4"
+	var fileName string
+	if aspect == "16:9" {
+		fileName = "landscape/" + base64.RawURLEncoding.EncodeToString(key) + ".mp4"
+	}
+	if aspect == "9:16" {
+		fileName = "portrait/" + base64.RawURLEncoding.EncodeToString(key) + ".mp4"
+	}
+	if aspect == "other" {
+		fileName = "other/" + base64.RawURLEncoding.EncodeToString(key) + ".mp4"
+	}
 	s3File := s3.PutObjectInput{
 		Bucket:      &cfg.s3Bucket,
 		Key:         &fileName,
@@ -108,4 +125,36 @@ func (cfg *apiConfig) handlerUploadVideo(w http.ResponseWriter, r *http.Request)
 	}
 
 	respondWithJSON(w, http.StatusOK, video)
+}
+
+func getVideoAspectRatio(filePath string) (string, error) {
+	cmd := exec.Command("ffprobe", "-v", "error", "-print_format", "json", "-show_streams", filePath)
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	err := cmd.Run()
+	if err != nil {
+		return "", err
+	}
+
+	type aspectRatio struct {
+		Streams []struct {
+			Width  int `json:"width"`
+			Height int `json:"height"`
+		} `json:"streams"`
+	}
+	var aspects aspectRatio
+	err = json.Unmarshal(buf.Bytes(), &aspects)
+	if err != nil {
+		return "", err
+	}
+
+	if aspects.Streams[0].Width == 16*aspects.Streams[0].Height/9 {
+		return "16:9", nil
+	}
+
+	if aspects.Streams[0].Height == 16*aspects.Streams[0].Width/9 {
+		return "9:16", nil
+	}
+
+	return "other", nil
 }
